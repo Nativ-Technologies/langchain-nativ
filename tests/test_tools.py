@@ -380,3 +380,68 @@ class TestGetTMStatsTool:
         assert "100 total entries" in result
         assert "Enabled: 90" in result
         assert "Disabled: 10" in result
+
+
+# ---------------------------------------------------------------------------
+# What an agent sees
+# ---------------------------------------------------------------------------
+
+
+def _agent_call(tool, **args):
+    """Call a tool the way an agent does."""
+    return tool.invoke({"type": "tool_call", "id": "1", "name": tool.name, "args": args})
+
+
+class TestInAnAgent:
+    @pytest.fixture
+    def tools(self):
+        return {tool.name: tool for tool in NativToolkit(api_key=FAKE_KEY).get_tools()}
+
+    def test_a_failed_call_is_explained_instead_of_ending_the_run(self, tools):
+        from nativ import InsufficientCreditsError
+
+        error = InsufficientCreditsError("Insufficient credits", status_code=402)
+        with patch("nativ.Nativ.translate", side_effect=error):
+            answer = _agent_call(tools["nativ_translate"], text="Hello", target_language="French")
+        assert answer.status == "error"
+        assert "Insufficient credits. " in answer.content
+        assert "dashboard.usenativ.com" in answer.content
+
+    async def test_async_failures_are_explained_too(self, tools):
+        import httpx
+
+        with patch("nativ.AsyncNativ.translate", side_effect=httpx.ReadTimeout("slow")):
+            answer = await tools["nativ_translate"].ainvoke({
+                "type": "tool_call", "id": "1", "name": "nativ_translate",
+                "args": {"text": "Hello", "target_language": "French"},
+            })
+        assert answer.status == "error" and "did not answer in time" in answer.content
+
+    def test_a_missing_key_is_explained(self, monkeypatch):
+        monkeypatch.delenv("NATIV_API_KEY", raising=False)
+        tools = {tool.name: tool for tool in NativToolkit().get_tools()}
+        assert "NATIV_API_KEY" in _agent_call(tools["nativ_get_languages"]).content
+
+    def test_errors_can_still_be_raised(self):
+        from nativ import RateLimitError
+
+        error = RateLimitError("Slow down", status_code=429)
+        toolkit = NativToolkit(api_key=FAKE_KEY, raise_errors=True)
+        tool = next(tool for tool in toolkit.get_tools() if tool.name == "nativ_translate")
+        for each in (tool, NativTranslateTool(api_key=FAKE_KEY)):
+            with patch("nativ.Nativ.translate", side_effect=error), pytest.raises(RateLimitError):
+                each.invoke({"text": "Hello", "target_language": "French"})
+
+    def test_batches_are_one_request(self, tools):
+        with patch("nativ.Nativ.translate_batch", return_value=[_translation()]) as batch:
+            _agent_call(tools["nativ_translate_batch"], texts=["Hello"], target_language="French")
+        assert batch.call_args.kwargs["shared_context"] is True
+
+    def test_every_tool_and_argument_is_described(self, tools):
+        from langchain_core.utils.function_calling import convert_to_openai_tool
+
+        for tool in tools.values():
+            function = convert_to_openai_tool(tool)["function"]
+            assert 60 < len(function["description"]) <= 1024
+            for name, argument in function["parameters"]["properties"].items():
+                assert argument.get("description"), f"{tool.name}.{name}"
