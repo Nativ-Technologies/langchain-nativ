@@ -3,17 +3,21 @@
 Each tool wraps a method on the ``nativ.Nativ`` / ``nativ.AsyncNativ``
 client and returns a human-readable string so LLM agents can consume
 the output directly.
+
+Tools from ``NativToolkit`` also answer a failed call with a readable message,
+because an exception would stop the whole agent run.
 """
 
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Sequence, Type
 
+import httpx
 from langchain_core.callbacks import (
     AsyncCallbackManagerForToolRun,
     CallbackManagerForToolRun,
 )
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, ToolException
 from pydantic import BaseModel, Field
 
 import nativ as _nativ_sdk
@@ -64,7 +68,9 @@ class _TranslateInput(BaseModel):
 
 
 class _TranslateBatchInput(BaseModel):
-    texts: List[str] = Field(description="List of texts to translate.")
+    texts: List[str] = Field(
+        description="Related texts to translate together, such as the strings of one screen."
+    )
     target_language: str = Field(
         description="Full target language name, e.g. 'French'."
     )
@@ -74,7 +80,11 @@ class _TranslateBatchInput(BaseModel):
     source_language: str = Field(default="English", description="Source language name.")
     source_language_code: str = Field(default="en", description="Source language code.")
     context: Optional[str] = Field(
-        default=None, description="Context hint for all translations."
+        default=None,
+        description=(
+            "What the texts are for and which placeholders to keep, e.g. "
+            "'checkout buttons, keep {amount}'."
+        ),
     )
     formality: Optional[str] = Field(
         default=None,
@@ -133,6 +143,41 @@ def _fmt_translation(t: _nativ_sdk.Translation) -> str:
     return "\n".join(parts)
 
 
+def _explain(error: Exception) -> str:
+    """Tell the agent what went wrong and what to do next."""
+    if isinstance(error, _nativ_sdk.NativError):
+        message = str(error).rstrip(".")
+        return f"{message}. {error.hint}".strip()
+    if isinstance(error, httpx.TimeoutException):
+        return (
+            "Nativ did not answer in time. The work may still have finished, so "
+            "check usage in the dashboard before repeating it. Shorter lists help."
+        )
+    return "Could not reach Nativ. Check the network connection, then try again."
+
+
+class _answer_errors:
+    """Turn SDK and network errors into a ToolException, if the tool handles those."""
+
+    def __init__(self, tool: "_NativTool") -> None:
+        self._tool = tool
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, kind: Any, error: Any, trace: Any) -> None:
+        if self._tool.handle_tool_error and isinstance(
+            error, (_nativ_sdk.NativError, httpx.RequestError)
+        ):
+            raise ToolException(_explain(error)) from error
+
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, kind: Any, error: Any, trace: Any) -> None:
+        self.__exit__(kind, error, trace)
+
+
 # ---------------------------------------------------------------------------
 # Base
 # ---------------------------------------------------------------------------
@@ -165,10 +210,12 @@ class NativTranslateTool(_NativTool):
 
     name: str = "nativ_translate"
     description: str = (
-        "Translate text to another language using Nativ's AI localization engine. "
-        "Uses the team's translation memory, brand voice, and style guides "
-        "automatically. Returns the translated text with optional rationale "
-        "and back-translation."
+        "Translate or localize one piece of text into another language in the "
+        "team's brand voice: marketing copy, headlines, product text, UI copy. The "
+        "workspace's translation memory, glossary and style guides apply "
+        "automatically. Returns a draft translation with a short rationale and any "
+        "translation memory match. Uses credits. For several related texts, use "
+        "nativ_translate_batch."
     )
     args_schema: Type[BaseModel] = _TranslateInput
 
@@ -186,7 +233,7 @@ class NativTranslateTool(_NativTool):
         backtranslate: bool = False,
         run_manager: Optional[CallbackManagerForToolRun] = None,
     ) -> str:
-        with self._client() as c:
+        with _answer_errors(self), self._client() as c:
             result = c.translate(
                 text,
                 target_language,
@@ -215,7 +262,7 @@ class NativTranslateTool(_NativTool):
         backtranslate: bool = False,
         run_manager: Optional[AsyncCallbackManagerForToolRun] = None,
     ) -> str:
-        async with self._async_client() as c:
+        async with _answer_errors(self), self._async_client() as c:
             result = await c.translate(
                 text,
                 target_language,
@@ -236,8 +283,10 @@ class NativTranslateBatchTool(_NativTool):
 
     name: str = "nativ_translate_batch"
     description: str = (
-        "Translate a list of texts to the same target language. "
-        "Returns each translation on its own line."
+        "Translate a list of related texts into one language together: UI strings, "
+        "i18n and locale files, labels, ad variations. Keeps terms consistent and "
+        "preserves the order. Returns a numbered list. Uses credits, but costs less "
+        "than separate calls. If it fails, nothing in the list is returned."
     )
     args_schema: Type[BaseModel] = _TranslateBatchInput
 
@@ -252,7 +301,7 @@ class NativTranslateBatchTool(_NativTool):
         formality: Optional[str] = None,
         run_manager: Optional[CallbackManagerForToolRun] = None,
     ) -> str:
-        with self._client() as c:
+        with _answer_errors(self), self._client() as c:
             results = c.translate_batch(
                 texts,
                 target_language,
@@ -261,6 +310,7 @@ class NativTranslateBatchTool(_NativTool):
                 source_language_code=source_language_code,
                 context=context,
                 formality=formality,
+                shared_context=True,
             )
         return "\n".join(
             f"{i+1}. {r.translated_text}" for i, r in enumerate(results)
@@ -277,7 +327,7 @@ class NativTranslateBatchTool(_NativTool):
         formality: Optional[str] = None,
         run_manager: Optional[AsyncCallbackManagerForToolRun] = None,
     ) -> str:
-        async with self._async_client() as c:
+        async with _answer_errors(self), self._async_client() as c:
             results = await c.translate_batch(
                 texts,
                 target_language,
@@ -286,6 +336,7 @@ class NativTranslateBatchTool(_NativTool):
                 source_language_code=source_language_code,
                 context=context,
                 formality=formality,
+                shared_context=True,
             )
         return "\n".join(
             f"{i+1}. {r.translated_text}" for i, r in enumerate(results)
@@ -297,9 +348,9 @@ class NativSearchTranslationMemoryTool(_NativTool):
 
     name: str = "nativ_search_translation_memory"
     description: str = (
-        "Search the translation memory for existing translations. "
-        "Use this to check if a translation already exists before creating "
-        "a new one, or to find reference translations for consistency."
+        "Find wording the team has already translated or approved, by fuzzy match "
+        "on the source text. Use it to reuse existing translations or check "
+        "terminology. Returns matches with a 0-100 score."
     )
     args_schema: Type[BaseModel] = _SearchTMInput
 
@@ -312,7 +363,7 @@ class NativSearchTranslationMemoryTool(_NativTool):
         limit: int = 10,
         run_manager: Optional[CallbackManagerForToolRun] = None,
     ) -> str:
-        with self._client() as c:
+        with _answer_errors(self), self._client() as c:
             matches = c.search_tm(
                 query,
                 source_language_code=source_language_code,
@@ -339,7 +390,7 @@ class NativSearchTranslationMemoryTool(_NativTool):
         limit: int = 10,
         run_manager: Optional[AsyncCallbackManagerForToolRun] = None,
     ) -> str:
-        async with self._async_client() as c:
+        async with _answer_errors(self), self._async_client() as c:
             matches = await c.search_tm(
                 query,
                 source_language_code=source_language_code,
@@ -363,9 +414,9 @@ class NativAddTranslationMemoryEntryTool(_NativTool):
 
     name: str = "nativ_add_translation_memory_entry"
     description: str = (
-        "Store an approved translation in the translation memory so it is "
-        "reused in future translations. Provide the source text, its "
-        "translation, and both language codes."
+        "Save an approved source and translation pair to translation memory, so "
+        "future translations reuse it. This changes shared workspace data. Use it "
+        "once the user has approved this exact wording."
     )
     args_schema: Type[BaseModel] = _AddTMEntryInput
 
@@ -378,7 +429,7 @@ class NativAddTranslationMemoryEntryTool(_NativTool):
         name: Optional[str] = None,
         run_manager: Optional[CallbackManagerForToolRun] = None,
     ) -> str:
-        with self._client() as c:
+        with _answer_errors(self), self._client() as c:
             entry = c.add_tm_entry(
                 source_text,
                 target_text,
@@ -401,7 +452,7 @@ class NativAddTranslationMemoryEntryTool(_NativTool):
         name: Optional[str] = None,
         run_manager: Optional[AsyncCallbackManagerForToolRun] = None,
     ) -> str:
-        async with self._async_client() as c:
+        async with _answer_errors(self), self._async_client() as c:
             entry = await c.add_tm_entry(
                 source_text,
                 target_text,
@@ -421,8 +472,8 @@ class NativGetLanguagesTool(_NativTool):
 
     name: str = "nativ_get_languages"
     description: str = (
-        "Get all target languages configured in the Nativ workspace, "
-        "including their ISO codes and formality settings."
+        "List the languages set up in this Nativ workspace, with codes and "
+        "formality. Use it to find valid target languages before translating."
     )
     args_schema: Type[BaseModel] = _EmptyInput
 
@@ -430,7 +481,7 @@ class NativGetLanguagesTool(_NativTool):
         self,
         run_manager: Optional[CallbackManagerForToolRun] = None,
     ) -> str:
-        with self._client() as c:
+        with _answer_errors(self), self._client() as c:
             langs = c.get_languages()
         if not langs:
             return "No languages configured."
@@ -446,7 +497,7 @@ class NativGetLanguagesTool(_NativTool):
         self,
         run_manager: Optional[AsyncCallbackManagerForToolRun] = None,
     ) -> str:
-        async with self._async_client() as c:
+        async with _answer_errors(self), self._async_client() as c:
             langs = await c.get_languages()
         if not langs:
             return "No languages configured."
@@ -464,8 +515,8 @@ class NativGetStyleGuidesTool(_NativTool):
 
     name: str = "nativ_get_style_guides"
     description: str = (
-        "Retrieve the titles and content of all style guides. "
-        "Useful for understanding the brand's writing rules before translating."
+        "Read the workspace's style guides in full, and whether each one is "
+        "switched on."
     )
     args_schema: Type[BaseModel] = _EmptyInput
 
@@ -473,7 +524,7 @@ class NativGetStyleGuidesTool(_NativTool):
         self,
         run_manager: Optional[CallbackManagerForToolRun] = None,
     ) -> str:
-        with self._client() as c:
+        with _answer_errors(self), self._client() as c:
             guides = c.get_style_guides()
         if not guides:
             return "No style guides configured."
@@ -487,7 +538,7 @@ class NativGetStyleGuidesTool(_NativTool):
         self,
         run_manager: Optional[AsyncCallbackManagerForToolRun] = None,
     ) -> str:
-        async with self._async_client() as c:
+        async with _answer_errors(self), self._async_client() as c:
             guides = await c.get_style_guides()
         if not guides:
             return "No style guides configured."
@@ -503,8 +554,8 @@ class NativGetBrandVoiceTool(_NativTool):
 
     name: str = "nativ_get_brand_voice"
     description: str = (
-        "Get the brand voice prompt — the master prompt that shapes the "
-        "tone, personality, and terminology of all translations."
+        "Read the brand voice that shapes every translation in this workspace: "
+        "tone, personality, terminology and localization rules."
     )
     args_schema: Type[BaseModel] = _EmptyInput
 
@@ -512,7 +563,7 @@ class NativGetBrandVoiceTool(_NativTool):
         self,
         run_manager: Optional[CallbackManagerForToolRun] = None,
     ) -> str:
-        with self._client() as c:
+        with _answer_errors(self), self._client() as c:
             bv = c.get_brand_voice()
         if not bv.exists or not bv.prompt:
             return "No brand voice configured."
@@ -522,7 +573,7 @@ class NativGetBrandVoiceTool(_NativTool):
         self,
         run_manager: Optional[AsyncCallbackManagerForToolRun] = None,
     ) -> str:
-        async with self._async_client() as c:
+        async with _answer_errors(self), self._async_client() as c:
             bv = await c.get_brand_voice()
         if not bv.exists or not bv.prompt:
             return "No brand voice configured."
@@ -534,8 +585,8 @@ class NativGetTranslationMemoryStatsTool(_NativTool):
 
     name: str = "nativ_get_translation_memory_stats"
     description: str = (
-        "Get statistics about the translation memory: total entries, "
-        "enabled/disabled counts, and breakdown by source type."
+        "Count translation memory entries: total, active and inactive, and how many "
+        "came from each source."
     )
     args_schema: Type[BaseModel] = _EmptyInput
 
@@ -543,7 +594,7 @@ class NativGetTranslationMemoryStatsTool(_NativTool):
         self,
         run_manager: Optional[CallbackManagerForToolRun] = None,
     ) -> str:
-        with self._client() as c:
+        with _answer_errors(self), self._client() as c:
             stats = c.get_tm_stats()
         lines = [
             f"Translation memory: {stats.total} total entries",
@@ -560,7 +611,7 @@ class NativGetTranslationMemoryStatsTool(_NativTool):
         self,
         run_manager: Optional[AsyncCallbackManagerForToolRun] = None,
     ) -> str:
-        async with self._async_client() as c:
+        async with _answer_errors(self), self._async_client() as c:
             stats = await c.get_tm_stats()
         lines = [
             f"Translation memory: {stats.total} total entries",
@@ -600,6 +651,10 @@ class NativToolkit:
         tools = NativToolkit(api_key="nativ_...").get_tools()
         # or let it read NATIV_API_KEY from the environment:
         tools = NativToolkit().get_tools()
+
+    When a call fails, for example because credits ran out, the agent gets a
+    message that says why and what to do. Pass ``raise_errors=True`` to raise
+    the SDK's exception instead.
     """
 
     def __init__(
@@ -607,14 +662,17 @@ class NativToolkit:
         api_key: Optional[str] = None,
         *,
         base_url: Optional[str] = None,
+        raise_errors: bool = False,
     ) -> None:
         self.api_key = api_key
         self.base_url = base_url
+        self.raise_errors = raise_errors
 
     def get_tools(self) -> List[BaseTool]:
         """Return all Nativ tools."""
         kwargs: Dict[str, Any] = {
             "api_key": self.api_key,
             "base_url": self.base_url,
+            "handle_tool_error": not self.raise_errors,
         }
         return [cls(**kwargs) for cls in ALL_TOOLS]

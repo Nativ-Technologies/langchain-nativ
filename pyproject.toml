@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "langchain-nativ"
-version = "0.1.0"
-description = "LangChain integration for Nativ — AI-powered localization tools"
+version = "0.2.0"
+description = "LangChain tools for AI localization and translation in your brand voice, with translation memory, glossary and style guides"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.9"
 authors = [{ name = "Nativ", email = "hello@usenativ.com" }]
-keywords = ["langchain", "localization", "translation", "i18n", "l10n", "ai", "nativ"]
+keywords = ["langchain", "langgraph", "localization", "localisation", "translation", "culturalization", "i18n", "l10n", "brand-voice", "translation-memory", "ai-agents", "tools", "nativ"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -26,13 +26,14 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "nativ>=0.1.0",
+    "nativ>=0.4.0",
     "langchain-core>=0.3.0",
+    "httpx>=0.24.0",
 ]
 
 [project.urls]
-Homepage = "https://usenativ.com"
-Documentation = "https://docs.usenativ.com"
+Homepage = "https://www.usenativ.com"
+Documentation = "https://www.usenativ.com/integrations/build/"
 Repository = "https://github.com/Nativ-Technologies/langchain-nativ"
 Issues = "https://github.com/Nativ-Technologies/langchain-nativ/issues"
 

@@ -3,90 +3,82 @@
 [![PyPI](https://img.shields.io/pypi/v/langchain-nativ)](https://pypi.org/project/langchain-nativ/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[LangChain](https://www.langchain.com/) integration for **[Nativ](https://usenativ.com)** — AI-powered localization.
+AI localization and translation tools for [LangChain](https://www.langchain.com/) and LangGraph agents. They use [Nativ](https://www.usenativ.com), so every translation follows your team's own brand voice, glossary, style guides and translation memory.
 
-Give any LangChain agent the ability to translate text, search translation memory, manage terminology, and more — all backed by your team's brand voice and style guides.
-
-## Installation
+## Install
 
 ```bash
 pip install langchain-nativ
 ```
 
-## Quick start
+Create an API key in the [Nativ dashboard](https://dashboard.usenativ.com/settings?tab=api-keys), under Settings, API Keys. Put it in `NATIV_API_KEY`.
+
+## Use with an agent
 
 ```python
-from langchain_nativ import NativTranslateTool
-
-tool = NativTranslateTool()  # reads NATIV_API_KEY from env
-
-result = tool.invoke({
-    "text": "Hello world",
-    "target_language": "French",
-})
-print(result)
-# Bonjour le monde
-# Rationale: Standard greeting translated with neutral register.
-```
-
-## Use with a LangChain agent
-
-```python
+from langchain.agents import create_agent
 from langchain_nativ import NativToolkit
-from langchain_openai import ChatOpenAI
-from langgraph.prebuilt import create_react_agent
 
-tools = NativToolkit().get_tools()
-llm = ChatOpenAI(model="gpt-4o")
-agent = create_react_agent(llm, tools)
+agent = create_agent(
+    "openai:your-model",  # any chat model that can call tools
+    tools=NativToolkit().get_tools(),  # reads NATIV_API_KEY
+)
 
 result = agent.invoke({
     "messages": [{
         "role": "user",
-        "content": "Translate 'Welcome back!' to French, German, and Japanese",
+        "content": "Translate 'Welcome back!' into French, German and Japanese",
     }]
 })
+print(result["messages"][-1].content)
 ```
 
-## Available tools
+On LangChain 0.3, use `from langgraph.prebuilt import create_react_agent` in place of `create_agent`.
 
-| Tool | Description |
-|------|-------------|
-| `NativTranslateTool` | Translate text with cultural adaptation |
-| `NativTranslateBatchTool` | Translate multiple texts to one language |
-| `NativSearchTranslationMemoryTool` | Fuzzy-search existing translations |
-| `NativAddTranslationMemoryEntryTool` | Store an approved translation for reuse |
-| `NativGetLanguagesTool` | List configured target languages |
-| `NativGetStyleGuidesTool` | Get style guide content |
-| `NativGetBrandVoiceTool` | Get the brand voice prompt |
-| `NativGetTranslationMemoryStatsTool` | Get TM statistics |
-
-## Configuration
-
-All tools accept `api_key` and `base_url` parameters:
+## Use one tool
 
 ```python
-tool = NativTranslateTool(api_key="nativ_...", base_url="https://api.usenativ.com")
+from langchain_nativ import NativTranslateTool
+
+tool = NativTranslateTool()
+print(tool.invoke({"text": "Hello world", "target_language": "French"}))
+# Bonjour le monde
+# Rationale: Standard greeting translated with neutral register.
 ```
 
-Or set the environment variable:
+## Tools
 
-```bash
-export NATIV_API_KEY=nativ_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-```
+| Tool | What it does | Changes your workspace |
+|------|-------------|---|
+| `NativTranslateTool` | Translate one text, with the reason for the wording and any translation memory match | No |
+| `NativTranslateBatchTool` | Translate related texts together, such as an app's strings | No |
+| `NativSearchTranslationMemoryTool` | Find wording your team already approved | No |
+| `NativAddTranslationMemoryEntryTool` | Save an approved translation | Yes |
+| `NativGetLanguagesTool` | List your languages and their formality | No |
+| `NativGetStyleGuidesTool` | Read your style guides | No |
+| `NativGetBrandVoiceTool` | Read your brand voice | No |
+| `NativGetTranslationMemoryStatsTool` | Count translation memory entries | No |
 
-## Use individual tools
+Translating uses Nativ credits. The batch tool sends up to 32 texts in one paid request.
 
-```python
-from langchain_nativ import NativSearchTranslationMemoryTool
+Every tool works with `invoke` and `ainvoke`, and takes `api_key` and `base_url` if you don't want to use environment variables.
 
-search = NativSearchTranslationMemoryTool()
-print(search.invoke({"query": "Welcome"}))
-# Found 3 match(es):
-# - [98% exact] "Welcome" → "Bienvenue"
-# - [85% fuzzy] "Welcome back" → "Content de vous revoir"
-# ...
-```
+## When a call fails
+
+Tools from `NativToolkit` give the agent a message that says what went wrong and what to do, for example that the workspace is out of credits. The run carries on, and the agent can tell the user.
+
+To raise the SDK's exception instead, use `NativToolkit(raise_errors=True)`. Tools you create one by one always raise.
+
+## Images, dubbing and subtitles
+
+This package covers text. For the rest, connect your agent to the [Nativ MCP server](https://www.usenativ.com/integrations/mcp/), or call the [Python SDK](https://pypi.org/project/nativ/) from your own tools.
+
+## Upgrading from 0.1
+
+- Batches go to Nativ in one request for every 32 texts. Version 0.1 paid for each text separately.
+- Toolkit tools explain a failed call to the agent. In version 0.1, the exception ended the run.
+
+Tool names and arguments are the same.
 
 ## License
 
