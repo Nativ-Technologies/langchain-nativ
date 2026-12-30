@@ -59,7 +59,7 @@ print(tool.invoke({"text": "Hello world", "target_language": "French"}))
 | `NativGetBrandVoiceTool` | Read your brand voice | No |
 | `NativGetTranslationMemoryStatsTool` | Count translation memory entries | No |
 
-Translating uses Nativ credits. The batch tool sends up to 500 texts in one paid request. That costs 10 credits a word, at least 100 and at most 1,000 for up to 5,000 words.
+Translating uses Nativ credits. The batch tool sends up to 500 texts in one paid request. Together they cost as much as one text: 10 credits a word for the first 100 words, then 1 a word, and at least 100.
 
 Every tool works with `invoke` and `ainvoke`, and takes `api_key` and `base_url` if you don't want to use environment variables.
 
